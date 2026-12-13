@@ -1,52 +1,78 @@
-var express = require('express');
-var mysql = require('mysql');
-var bodyParser = require('body-parser');
-var app = express();
+const path = require('node:path');
+const express = require('express');
+const mysql = require('mysql2/promise');
 
-app.set("view engine", "ejs");
-app.use(bodyParser.urlencoded({extended: true}));
-app.use(express.static(__dirname + "/public"));
-
-var connection = mysql.createConnection({
-  host     : 'localhost',
-  user     : 'root',     // your root username
-  database : 'join_us'   // the name of your db
+const app = express();
+const port = process.env.PORT || 3000;
+const database = mysql.createPool({
+  host: process.env.DB_HOST || '127.0.0.1',
+  port: Number(process.env.DB_PORT || 3306),
+  user: process.env.DB_USER || 'join_us',
+  password: process.env.DB_PASSWORD,
+  database: process.env.DB_NAME || 'join_us',
 });
 
-app.get("/", function(req, res){
-	var q = "SELECT COUNT(*) AS count FROM users";
-	connection.query(q, function(err, results){
-		if(err) throw err;
-		var count = results[0].count;
-		//res.send("Tenemos "+count+ " usuarios registrados");
-		res.render("home", {data: count});
-	})
+app.set('view engine', 'ejs');
+app.set('views', path.join(__dirname, 'views'));
+app.use(express.urlencoded({ extended: false, limit: '8kb' }));
+app.use(express.static(path.join(__dirname, 'public')));
+
+const messages = {
+  joined: { type: 'success', text: 'Listo, ya estás en la lista de espera.' },
+  existing: { type: 'success', text: 'Este correo ya está en la lista de espera.' },
+  invalid: { type: 'error', text: 'Escribe un correo electrónico válido.' },
+};
+
+app.get('/', async (req, res, next) => {
+  try {
+    const [[{ count }]] = await database.query('SELECT COUNT(*) AS count FROM users');
+    const status = req.query.status;
+    const message = typeof status === 'string' && Object.hasOwn(messages, status)
+      ? messages[status]
+      : null;
+
+    res.render('home', { count, message });
+  } catch (error) {
+    next(error);
+  }
 });
 
-app.post("/register", function(req, res){
-	var person = {
-		email: req.body.email
-	};
-	
-	connection.query('INSERT INTO users SET ?', person, function(err, result){
-		if(err) throw err;
-		console.log(result);
-		res.redirect("/");
-	});
-	
+app.post('/register', async (req, res, next) => {
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    return res.redirect(303, '/?status=invalid');
+  }
+
+  try {
+    await database.execute('INSERT INTO users (email) VALUES (?)', [email]);
+    res.redirect(303, '/?status=joined');
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') {
+      return res.redirect(303, '/?status=existing');
+    }
+    next(error);
+  }
 });
 
-
-
-app.get("/joke", function(req, res){
-	res.send("I do not know how to tell jokes");
+app.get('/joke', (req, res) => {
+  res.type('text').send('I do not know how to tell jokes');
 });
 
-app.get("/random_number", function(req, res){
-	var num = Math.floor(Math.random() * 100);
-	res.send("You're number is "+num);
+app.get('/random_number', (req, res) => {
+  res.type('text').send("You're number is " + Math.floor(Math.random() * 100));
 });
 
-app.listen(3000, function(){
-	console.log("Server running on 3000");
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+
+  const status = error.status === 400 || error.status === 413 ? error.status : 500;
+  if (status === 500) console.error(error.code || error.name);
+
+  res.status(status).type('text').send(
+    status === 500 ? 'No pudimos procesar la solicitud. Inténtalo de nuevo.' : 'Solicitud no válida.'
+  );
+});
+
+app.listen(port, () => {
+  console.log('Únete disponible en el puerto ' + port);
 });
